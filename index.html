@@ -223,7 +223,8 @@ async function hostLoop() {
     n++;
     const t0 = audio.now(), emitAt = t0 + 0.05, te = audio.play("A", emitAt);
     send({ k: "go", n, te });
-    const rb = await waitFor(m => m.k === "res" && m.n === n && m.from === peer.id, 2600);
+    // Any second device may answer, so a second device that reloads its page is heard at once.
+    const rb = await waitFor(m => m.k === "res" && m.n === n && m.role === "B", 2600);
     if (!rb) { finishRound(n, null, "B:no-reply"); await sleep(200); continue; }
     if (rb.te != null) audio.hear("B", rb.te);
     await sleep(90);
