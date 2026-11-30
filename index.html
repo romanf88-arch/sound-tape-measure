@@ -189,7 +189,7 @@ const audio = FAKE ? new FakeAudio() : new RealAudio();
 const peers = new Map();            // other devices in this measurement, by id
 const rounds = [];                  // recent results, newest last
 const last = { A: null, B: null };  // each device's latest result
-let started = false, offset = FAKE ? 0.075 : 0, zeroed = FAKE, tempC = 20, raws = [], shown = null, lastGo = 0, hostId = "", lastDistAt = 0, statusWhy = "start";
+let started = false, offset = FAKE ? 0.075 : 0, zeroed = FAKE, tempC = 20, raws = [], shown = null, lastGo = 0, hostId = "", lastDistAt = 0, statusWhy = "start", fails = 0;
 const startedAt = Date.now();
 
 function browserName() {
@@ -263,8 +263,9 @@ function onDist(m) {
   lastDistAt = Date.now();
   rounds.push({ n: m.n, raw: m.raw, d: m.d, why: m.why, A: last.A && last.A.n === m.n ? last.A : null, B: last.B && last.B.n === m.n ? last.B : null }); if (rounds.length > 60) rounds.shift();
   if (role !== "A") { zeroed = m.zeroed; if (document.activeElement !== $("temp")) { tempC = m.temp; $("temp").value = m.temp; } }
-  if (m.d != null) shown = m.d;
-  setWhy(m.d != null ? "ok" : m.why);
+  // One missed measurement is normal, because a relay message can be late. The page warns after two in a row.
+  if (m.d != null) { shown = m.d; fails = 0; } else fails++;
+  if (m.d != null || fails >= 2 || shown == null) setWhy(m.d != null ? "ok" : m.why);
   const lv = r => r && r.own ? " own " + fmt(r.own.level, 0) + " dB" + (r.other ? ", other " + fmt(r.other.level, 0) + " dB (" + fmt(r.other.snr, 0) + " dB over noise)" : "") : "";
   log("#" + m.n + "  " + (m.raw != null ? "raw " + (m.raw * 100).toFixed(1) + " cm, shown " + (m.d * 100).toFixed(1) + " cm" : "no reading: " + m.why) + "  |  first:" + lv(last.A) + "  |  second:" + lv(last.B));
   paint();
