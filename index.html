@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound Tape Measure</title>
+<style>
+:root{--ink:#16202a;--soft:#51606e;--line:#d5dde4;--accent:#0b6b62;--accent-ink:#fff;--warn:#8a4b00;--bg:#fff;--panel:#f4f7f9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:36rem;margin:0 auto;padding:1.25rem 1.1rem 4rem}
+h1{font-size:1.6rem;margin:.2rem 0 0}
+h2{font-size:1.15rem;margin:0 0 .4rem}
+.tag{display:inline-block;margin:.3rem 0 0;padding:.05rem .55rem;border:1px solid var(--line);border-radius:999px;color:var(--soft);font-size:.85rem}
+.lead{margin:.9rem 0 1.2rem}
+section{border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem;margin:0 0 1rem;background:var(--panel)}
+button{font:inherit;padding:.7rem 1.3rem;border-radius:10px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;min-height:44px}
+button.second{background:#fff;color:var(--accent)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #1d4ed8;outline-offset:2px}
+.small{font-size:.92rem;color:var(--soft);margin:.7rem 0 0}
+#qr{width:min(70vw,15rem);aspect-ratio:1;background:#fff;border:1px solid var(--line);border-radius:10px;margin:.6rem 0;display:grid;place-items:center;overflow:hidden}
+#qr svg{width:100%;height:100%;display:block}
+#link{word-break:break-all;font-size:.95rem;margin:.2rem 0 0}
+#status{margin:0;color:var(--soft)}
+#status[data-s="bad"]{color:var(--warn)}
+#dist{font-size:clamp(3.2rem,19vw,6.5rem);line-height:1.05;font-weight:650;margin:.35rem 0 0;font-variant-numeric:tabular-nums}
+#dist[data-old="1"]{color:#8a97a3}
+#dist2{margin:0 0 .9rem;color:var(--soft);font-variant-numeric:tabular-nums;min-height:1.5em}
+.row{display:flex;flex-wrap:wrap;gap:.8rem 1.2rem;align-items:center}
+input[type=number]{font:inherit;width:4.6rem;padding:.45rem .5rem;border:1px solid #8795a1;border-radius:8px;min-height:44px}
+details{border:1px solid var(--line);border-radius:12px;padding:.7rem 1.1rem;margin-top:1.4rem}
+summary{cursor:pointer;font-weight:600}
+table{border-collapse:collapse;width:100%;margin:.7rem 0;font-size:.9rem}
+th,td{text-align:left;padding:.25rem .5rem .25rem 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;white-space:nowrap}
+#log{font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;max-height:16rem;overflow:auto;background:var(--panel);padding:.6rem;border-radius:8px;margin:.7rem 0 0}
+label.chk{display:block;margin:.6rem 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Sound Tape Measure</h1>
+  <p class="tag">Test version</p>
+  <p class="lead">Two devices measure the distance between them with sound. Each device plays a short chirp, and the page times how long each chirp takes to reach the other device.</p>
+
+  <section id="startBox">
+    <p id="startText" style="margin:0 0 .8rem"></p>
+    <button id="startBtn" type="button">Start</button>
+    <p class="small">Turn the volume all the way up before you start. The sound stays on each device. The two devices send each other only timing numbers, through a public relay on the internet.</p>
+  </section>
+
+  <section id="pairBox" hidden>
+    <h2>Open this page on a second device</h2>
+    <p style="margin:0">Point the second device's camera at this code, or type the link into its browser.</p>
+    <div id="qr"></div>
+    <p id="link"></p>
+  </section>
+
+  <section id="measureBox" hidden>
+    <p id="status" role="status">Connecting the two devices.</p>
+    <p id="dist" aria-live="polite">&ndash;</p>
+    <p id="dist2"></p>
+    <div class="row">
+      <button id="zeroBtn" type="button" class="second">Set zero</button>
+      <label>Room temperature <input id="temp" type="number" value="20" step="1" min="-20" max="50" inputmode="decimal"> &deg;C</label>
+    </div>
+    <p class="small">To set zero, hold the two devices side by side and press Set zero. Sound travels faster in warm air, so the page needs the room temperature. A wall or a person between the devices makes the reading too long.</p>
+  </section>
+
+  <details id="details">
+    <summary>Test details</summary>
+    <div id="devs"></div>
+    <label class="chk"><input type="checkbox" id="procChk"> Turn on this browser's echo cancellation (for comparison only)</label>
+    <button id="copyBtn" type="button" class="second">Copy test report</button>
+    <pre id="log" aria-label="Measurement log"></pre>
+  </details>
+</main>
+
+<script src="engine.js"></script>
+<script>
+"use strict";
+const ST = window.SoundTape, $ = id => document.getElementById(id);
+const RELAYS = ["wss://broker.emqx.io:8084/mqtt", "wss://test.mosquitto.org:8081", "wss://broker.hivemq.com:8884/mqtt"];
+const MQTT_JS = "https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js", QR_JS = "https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js";
+const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const rand = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); let s = ""; for (const b of a) s += B32[b & 31]; return s; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ?fake makes the page build its recordings from math instead of a microphone, so the two-device exchange
+// can be tested in two browser tabs. ?d=3.2 sets the pretend distance in meters. ?watch shows a measurement
+// that two other devices are making.
+const qs = new URLSearchParams(location.search), FAKE = qs.has("fake"), WATCH = qs.has("watch");
+const FAKE_D = Math.max(0.05, parseFloat(qs.get("d")) || 3);
+let room = ((location.hash.match(/r=([0-9A-Za-z]{6})/) || [])[1] || "").toUpperCase();
+const role = WATCH ? "W" : room ? "B" : "A";
+if (!room && role === "A") room = rand(6);
+const me = rand(6);
+
+/* ---------- messages between the devices ---------- */
+const clients = [], seen = new Set(), waiters = [];
+let seq = 0;
+function loadScript(src) { return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej; document.head.appendChild(s); }); }
+function relaysUp() { return clients.filter(c => c.connected).length; }
+function connectRelays() {
+  for (const url of RELAYS) {
+    let c; try { c = window.mqtt.connect(url, { clientId: "st" + rand(10), clean: true, keepalive: 30, reconnectPeriod: 4000, connectTimeout: 12000 }); } catch (e) { continue; }
+    c.on("connect", () => { c.subscribe("soundtape1/" + room); hello(); paint(); });
+    c.on("close", paint);
+    c.on("message", (t, payload) => {
+      let m; try { m = JSON.parse(payload.toString()); } catch (e) { return; }
+      if (!m || m.from === me || seen.has(m.id)) return;
+      seen.add(m.id); if (seen.size > 3000) seen.clear();
+      onMessage(m);
+    });
+    clients.push(c);
+  }
+}
+function send(m) { m.from = me; m.role = role; m.id = me + (seq++); const s = JSON.stringify(m); for (const c of clients) if (c.connected) c.publish("soundtape1/" + room, s); }
+function waitFor(test, ms) { return new Promise(res => { const w = { test, res }; waiters.push(w); setTimeout(() => { const i = waiters.indexOf(w); if (i >= 0) { waiters.splice(i, 1); res(null); } }, ms); }); }
+
+/* ---------- sound in and out ---------- */
+const C20 = ST.speedOfSound(20);
+const WORKLET = "class Rec extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0;this.f=0}process(i){const c=i[0]&&i[0][0];if(this.n===0)this.f=currentFrame;if(c)this.b.set(c,this.n);this.n+=128;if(this.n>=2048){this.port.postMessage({f:this.f,b:this.b},[this.b.buffer]);this.b=new Float32Array(2048);this.n=0}return true}}registerProcessor('rec',Rec);";
+class RealAudio {
+  constructor() { this.glitches = 0; this.end = 0; this.first = -1; }
+  async start(processing) {
+    if (!this.ctx) { const AC = window.AudioContext || window.webkitAudioContext; this.ctx = new AC({ latencyHint: "interactive" }); }
+    await this.ctx.resume();
+    if (this.stream) for (const t of this.stream.getTracks()) t.stop();
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: processing, noiseSuppression: processing, autoGainControl: processing, channelCount: 1 }, video: false });
+    this.processing = processing; this.sr = this.ctx.sampleRate;
+    if (!this.ring) this.ring = new Float32Array(Math.ceil(this.sr * 8));
+    if (this.src) this.src.disconnect();
+    this.src = this.ctx.createMediaStreamSource(this.stream);
+    if (!this.node) {
+      const mute = this.ctx.createGain(); mute.gain.value = 0; mute.connect(this.ctx.destination);
+      try {
+        const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
+        await this.ctx.audioWorklet.addModule(url);
+        this.node = new AudioWorkletNode(this.ctx, "rec", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+        this.node.port.onmessage = e => this.write(e.data.f, e.data.b);
+        this.kind = "worklet";
+      } catch (err) {
+        this.node = this.ctx.createScriptProcessor(2048, 1, 1); let f = Math.round(this.ctx.currentTime * this.sr);
+        this.node.onaudioprocess = e => { const d = e.inputBuffer.getChannelData(0); this.write(f, new Float32Array(d)); f += d.length; };
+        this.kind = "script";
+      }
+      this.node.connect(mute);
+    }
+    this.src.connect(this.node);
+    this.chirp = {}; for (const r of ["A", "B"]) { const c = ST.makeChirp(this.sr, ST.SPEC[r]), b = this.ctx.createBuffer(1, c.length, this.sr); b.getChannelData(0).set(c); this.chirp[r] = b; }
+  }
+  write(f, b) {
+    if (this.first < 0) this.first = f;
+    if (this.end && f !== this.end) this.glitches++;
+    const L = this.ring.length; let p = f % L;
+    if (p + b.length <= L) this.ring.set(b, p); else { const k = L - p; this.ring.set(b.subarray(0, k), p); this.ring.set(b.subarray(k), 0); }
+    this.end = f + b.length;
+  }
+  now() { return this.ctx.currentTime; }
+  play(r, when) { const s = this.ctx.createBufferSource(); s.buffer = this.chirp[r]; s.connect(this.ctx.destination); s.start(when); return null; }
+  hear() {}
+  getWindow(t1, t2) {
+    const L = this.ring.length, f2 = Math.min(Math.ceil(t2 * this.sr), this.end), f1 = Math.max(Math.floor(t1 * this.sr), this.end - L + 4096, this.first, 0);
+    if (f2 - f1 < this.sr * 0.2) return null;
+    const out = new Float32Array(f2 - f1); let p = f1 % L;
+    if (p + out.length <= L) out.set(this.ring.subarray(p, p + out.length)); else { const k = L - p; out.set(this.ring.subarray(p), 0); out.set(this.ring.subarray(0, out.length - k), k); }
+    return { samples: out, sr: this.sr, t0: f1 / this.sr };
+  }
+  info() {
+    let st = {}; try { st = this.stream.getAudioTracks()[0].getSettings(); } catch (e) {}
+    return { sr: this.sr, input: this.kind, asked: this.processing ? "on" : "off", echoCancellation: st.echoCancellation, noiseSuppression: st.noiseSuppression, autoGainControl: st.autoGainControl, micRate: st.sampleRate, baseLatency: this.ctx.baseLatency, outputLatency: this.ctx.outputLatency, session: navigator.audioSession ? navigator.audioSession.type : undefined, glitches: this.glitches };
+  }
+}
+let fakeSeed = 11;
+class FakeAudio {
+  constructor() { this.sr = role === "A" ? 48000 : 44100; this.skew = role === "A" ? 1 : 1 + 40e-6; this.lat = 0.02 + Math.random() * 0.06; this.self = role === "A" ? 0.02 : 0.13; this.ev = []; }
+  async start() {}
+  now() { return (performance.timeOrigin + performance.now()) / 1000; }
+  play(r, when) { const te = when + this.lat; this.ev.push({ role: r, t: te + this.self / C20, gain: 2.5, echoes: [[0.004, 0.2], [0.011, 0.12]] }); return te; }
+  hear(r, te) { this.ev.push({ role: r, t: te + FAKE_D / C20, gain: 0.06 / Math.max(FAKE_D, 0.15), echoes: [[0.0031, 0.6], [0.0072, 0.45]] }); if (this.ev.length > 12) this.ev.splice(0, this.ev.length - 12); }
+  getWindow(t1, t2) { const ev = this.ev.filter(e => e.t > t1 - 0.1 && e.t < t2).map(e => Object.assign({}, e, { t: (e.t - t1) * this.skew })); return { samples: ST.synth(this.sr, (t2 - t1) * this.skew, ev, 0.004, fakeSeed++), sr: this.sr, t0: t1 }; }
+  info() { return { sr: this.sr, input: "practice (no microphone)", asked: "off" }; }
+}
+const audio = FAKE ? new FakeAudio() : new RealAudio();
+
+/* ---------- what this device knows ---------- */
+const peers = new Map();            // other devices in this measurement, by id
+const rounds = [];                  // recent results, newest last
+const last = { A: null, B: null };  // each device's latest result
+let started = false, offset = FAKE ? 0.075 : 0, zeroed = FAKE, tempC = 20, raws = [], shown = null, lastGo = 0, hostId = "", lastDistAt = 0, statusWhy = "start";
+const startedAt = Date.now();
+
+function browserName() {
+  const u = navigator.userAgent, os = /iPhone|iPad|iPod/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? "iPhone or iPad" : /Android/.test(u) ? "Android" : /Windows/.test(u) ? "Windows" : /Mac OS/.test(u) ? "Mac" : /Linux/.test(u) ? "Linux" : "other";
+  const b = /Edg\//.test(u) ? "Edge" : /CriOS|Chrome\//.test(u) ? "Chrome" : /FxiOS|Firefox\//.test(u) ? "Firefox" : /Safari\//.test(u) ? "Safari" : "browser";
+  const v = (u.match(/(?:Version|Chrome|CriOS|Firefox|FxiOS|Edg)\/(\d+)/) || [])[1] || "";
+  return b + " " + v + " on " + os;
+}
+function myInfo() { return Object.assign({ browser: browserName() }, started && role !== "W" ? audio.info() : {}); }
+function hello() { if (relaysUp()) send({ k: "hello", info: myInfo() }); }
+function peerOf(r) { let best = null; const now = Date.now(); for (const [id, p] of peers) if (p.role === r && now - p.at < 8000 && (!best || p.since < best.since)) best = Object.assign({ id }, p); return best; }
+function median(a) { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; }
+function log(s) { const el = $("log"), t = ((Date.now() - startedAt) / 1000).toFixed(1).padStart(6); el.textContent = (el.textContent + t + "  " + s + "\n").split("\n").slice(-160).join("\n"); el.scrollTop = el.scrollHeight; }
+function fmt(v, d) { return v == null || !isFinite(v) ? "" : v.toFixed(d == null ? 1 : d); }
+
+/* ---------- one measurement ---------- */
+function analyzeMine(t0, emitAt) {
+  const w = audio.getWindow(t0, audio.now());
+  if (!w) return { ok: false, why: "no-audio" };
+  return ST.analyze(w.samples, w.sr, role, emitAt - 0.03 - w.t0, emitAt + 0.4 - w.t0);
+}
+function resultMsg(n, r, te) { return { k: "res", n, ok: r.ok, why: r.why, delta: r.delta, own: r.own, other: r.other, te }; }
+function keep(msg, r) { last[r] = msg; }
+
+async function hostLoop() {
+  let n = 0;
+  for (;;) {
+    const peer = peerOf("B");
+    if (!relaysUp()) { setWhy("offline"); await sleep(500); continue; }
+    if (!peer) { setWhy("wait"); await sleep(400); continue; }
+    n++;
+    const t0 = audio.now(), emitAt = t0 + 0.05, te = audio.play("A", emitAt);
+    send({ k: "go", n, te });
+    const rb = await waitFor(m => m.k === "res" && m.n === n && m.from === peer.id, 2600);
+    if (!rb) { finishRound(n, null, "B:no-reply"); await sleep(200); continue; }
+    if (rb.te != null) audio.hear("B", rb.te);
+    await sleep(90);
+    const a = analyzeMine(t0 - 0.02, emitAt), ra = resultMsg(n, a, te);
+    send(ra); keep(ra, "A"); keep(rb, "B");
+    if (a.ok && rb.ok) finishRound(n, ST.rawDistance(a.delta, rb.delta, ST.speedOfSound(tempC)), "");
+    else finishRound(n, null, !a.ok ? "A:" + a.why : "B:" + rb.why);
+    await sleep(420);
+  }
+}
+function finishRound(n, raw, why) {
+  if (raw != null) { raws.push(raw); if (raws.length > 5) raws.shift(); }
+  const d = raw == null ? null : median(raws.slice(-3)) + offset;
+  const m = { k: "dist", n, raw, d, why, temp: tempC, zeroed };
+  send(m); onDist(m);
+}
+async function answer(m) {
+  if (m.n <= lastGo && m.from === hostId) return;
+  hostId = m.from; lastGo = m.n;
+  const t0 = audio.now(), emitAt = t0 + 0.35;
+  if (m.te != null) audio.hear("A", m.te);
+  const te = audio.play("B", emitAt);
+  await sleep(Math.max(0, (emitAt + 0.37 - audio.now()) * 1000));
+  const b = analyzeMine(t0 - 0.6, emitAt), rb = resultMsg(m.n, b, te);
+  send(rb); keep(rb, "B");
+}
+
+function onMessage(m) {
+  for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].test(m)) { const w = waiters.splice(i, 1)[0]; w.res(m); }
+  if (m.k === "hello") { const p = peers.get(m.from); peers.set(m.from, { role: m.role, info: m.info, at: Date.now(), since: p ? p.since : Date.now() }); paint(); }
+  else if (m.k === "go" && role === "B" && started) answer(m);
+  else if (m.k === "res" && role !== "A") keep(m, m.role);
+  else if (m.k === "dist" && role !== "A") onDist(m);
+  else if (m.k === "cmd" && role === "A") { if (m.zero) setZero(); if (typeof m.temp === "number") { tempC = m.temp; $("temp").value = tempC; } }
+}
+function onDist(m) {
+  lastDistAt = Date.now();
+  rounds.push({ n: m.n, raw: m.raw, d: m.d, why: m.why, A: last.A && last.A.n === m.n ? last.A : null, B: last.B && last.B.n === m.n ? last.B : null }); if (rounds.length > 60) rounds.shift();
+  if (role !== "A") { zeroed = m.zeroed; if (document.activeElement !== $("temp")) { tempC = m.temp; $("temp").value = m.temp; } }
+  if (m.d != null) shown = m.d;
+  setWhy(m.d != null ? "ok" : m.why);
+  const lv = r => r && r.own ? " own " + fmt(r.own.level, 0) + " dB" + (r.other ? ", other " + fmt(r.other.level, 0) + " dB (" + fmt(r.other.snr, 0) + " dB over noise)" : "") : "";
+  log("#" + m.n + "  " + (m.raw != null ? "raw " + (m.raw * 100).toFixed(1) + " cm, shown " + (m.d * 100).toFixed(1) + " cm" : "no reading: " + m.why) + "  |  first:" + lv(last.A) + "  |  second:" + lv(last.B));
+  paint();
+}
+function setZero() { const m = median(raws.slice(-3)); if (m == null) return; offset = -m; zeroed = true; log("zero set: correction " + (offset * 100).toFixed(1) + " cm"); }
+
+/* ---------- what the person sees ---------- */
+function setWhy(w) { statusWhy = w; paint(); }
+function statusText() {
+  const who = r => r === role ? "This device" : "The other device";
+  if (!relaysUp() && started) return ["bad", "This device cannot reach the relay. Check its internet connection."];
+  switch (statusWhy) {
+    case "ok": return ["", "Measuring. The devices chirp about once a second." + (zeroed ? "" : " Set zero before you trust the number.")];
+    case "wait": return ["", "Waiting for the second device."];
+    case "offline": return ["bad", "This device cannot reach the relay. Check its internet connection."];
+    case "B:no-reply": return ["bad", "The second device did not answer. Check that its page is open and its screen is on."];
+    case "A:own-missing": case "B:own-missing": return ["bad", who(statusWhy[0]) + " did not hear its own chirp. Turn its volume up."];
+    case "A:other-missing": case "B:other-missing": return ["bad", who(statusWhy[0]) + " did not hear the chirp from the device across from it. Move the devices closer, or turn the volume up."];
+    case "A:no-audio": case "B:no-audio": return ["bad", who(statusWhy[0]) + " is not getting sound from its microphone."];
+    default: return ["", role === "W" ? "Waiting for two devices to measure." : "Connecting the two devices."];
+  }
+}
+function feet(m) { const neg = m < 0, inch = Math.abs(m) / 0.0254, f = Math.floor(inch / 12); return (neg ? "-" : "") + f + " ft " + (inch - f * 12).toFixed(1) + " in"; }
+function devRow(label, r, info) {
+  const i = info || {}, yn = v => v === true ? "on" : v === false ? "off" : "not reported";
+  const cells = [["Browser", i.browser || ""], ["Samples per second", i.sr ? i.sr + (i.input ? " (" + i.input + ")" : "") : ""],
+    ["Echo cancellation", i.sr ? yn(i.echoCancellation) + ", asked for " + (i.asked || "") : ""], ["Noise suppression", i.sr ? yn(i.noiseSuppression) : ""], ["Automatic gain", i.sr ? yn(i.autoGainControl) : ""],
+    ["Own chirp", r && r.own ? fmt(r.own.level, 0) + " dB, " + fmt(r.own.snr, 0) + " dB over noise" : ""], ["Other device's chirp", r && r.other ? fmt(r.other.level, 0) + " dB, " + fmt(r.other.snr, 0) + " dB over noise" : ""],
+    ["Last result", r ? (r.ok ? "heard both chirps" : r.why) : ""], ["Dropped sound blocks", i.glitches != null ? String(i.glitches) : ""]];
+  return "<table><caption style='text-align:left;font-weight:600'>" + label + "</caption>" + cells.map(c => "<tr><th scope='row'>" + c[0] + "</th><td>" + String(c[1]).replace(/[<&]/g, "") + "</td></tr>").join("") + "</table>";
+}
+let qrFor = "";
+function paint() {
+  const st = statusText(); $("status").dataset.s = st[0]; $("status").textContent = st[1];
+  const stale = Date.now() - lastDistAt > 5000 || statusWhy !== "ok";
+  const v = shown != null && Math.abs(shown) < 0.005 ? 0 : shown;   // so a reading just under zero does not show as "-0.00"
+  $("dist").textContent = v == null ? "–" : v.toFixed(2) + " m"; $("dist").dataset.old = v != null && stale ? "1" : "0";
+  $("dist2").textContent = v == null ? "" : feet(v) + (stale ? " (last reading)" : "");
+  const pa = role === "A" ? { info: myInfo() } : peerOf("A"), pb = role === "B" ? { info: myInfo() } : peerOf("B");
+  $("devs").innerHTML = devRow("First device" + (role === "A" ? " (this one)" : ""), last.A, pa && pa.info) + devRow("Second device" + (role === "B" ? " (this one)" : ""), last.B, pb && pb.info)
+    + "<p class='small' style='margin:0'>Relays connected: " + relaysUp() + " of " + RELAYS.length + ". Code for this measurement: " + room + (FAKE ? ". Practice mode, pretend distance " + FAKE_D + " m." : ".") + "</p>";
+  if (role === "A" && started) {
+    const link = location.origin + location.pathname + location.search + "#r=" + room;
+    $("pairBox").hidden = !!peerOf("B"); $("link").textContent = link;
+    if (qrFor !== link && window.qrcode) { try { const q = window.qrcode(0, "M"); q.addData(link); q.make(); const n = q.getModuleCount(), pad = 4, size = n + pad * 2; let d = ""; for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += "M" + (c + pad) + " " + (r + pad) + "h1v1h-1z";
+      $("qr").innerHTML = '<svg viewBox="0 0 ' + size + " " + size + '" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="Code that opens this page on the second device"><rect width="' + size + '" height="' + size + '" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>'; qrFor = link; } catch (e) {} }
+  }
+}
+function report() {
+  const dev = r => { const p = r === role ? { info: myInfo() } : peerOf(r); return p ? p.info : null; };
+  return JSON.stringify({ page: "Sound Tape Measure test", when: new Date().toISOString(), viewedFrom: role, temperatureC: tempC, zeroed, correctionCm: +(offset * 100).toFixed(1), first: dev("A"), second: dev("B"),
+    rounds: rounds.slice(-40).map(r => ({ n: r.n, rawCm: r.raw == null ? null : +(r.raw * 100).toFixed(1), why: r.why || undefined, A: r.A && { own: r.A.own, other: r.A.other, why: r.A.why || undefined }, B: r.B && { own: r.B.own, other: r.B.other, why: r.B.why || undefined } })) }, (k, v) => typeof v === "number" ? +v.toFixed(4) : v, 1);
+}
+
+/* ---------- starting ---------- */
+async function begin() {
+  $("startBtn").disabled = true;
+  try {
+    if (role !== "W") await audio.start($("procChk").checked);
+  } catch (e) {
+    $("startBtn").disabled = false;
+    $("startText").textContent = e && (e.name === "NotAllowedError" || e.name === "SecurityError") ? "The microphone is blocked. Allow the microphone for this page, then press the button again." : "This browser could not open the microphone (" + (e && e.name || "error") + "). Press the button to try again.";
+    return;
+  }
+  started = true; $("startBox").hidden = true; $("measureBox").hidden = false;
+  try { if (navigator.wakeLock) await navigator.wakeLock.request("screen"); } catch (e) {}
+  loadScript(QR_JS).then(paint, paint);
+  try { if (!window.mqtt) await loadScript(MQTT_JS); } catch (e) { $("status").dataset.s = "bad"; $("status").textContent = "The page could not load the part that connects the two devices. Check the internet connection and reload."; return; }
+  connectRelays();
+  setInterval(hello, 2500); setInterval(paint, 1000);
+  if (role === "A") hostLoop();
+  paint();
+}
+$("startText").textContent = role === "A" ? "Press Start on this device first. The page will then show a code for the second device." : role === "B" ? "This device will join the measurement that the first device started (code " + room + ")." : room ? "This page will show the measurement with code " + room + "." : "Add the code of a measurement to the address to watch it.";
+$("startBtn").textContent = role === "A" ? "Start" : role === "B" ? "Join" : "Watch";
+$("startBtn").onclick = begin;
+$("zeroBtn").onclick = () => { if (role === "A") { setZero(); paint(); } else send({ k: "cmd", zero: true }); };
+$("temp").onchange = () => { const v = parseFloat($("temp").value); if (!isFinite(v)) return; tempC = v; if (role !== "A") send({ k: "cmd", temp: v }); };
+$("procChk").onchange = async () => { if (!started || role === "W" || FAKE) return; try { await audio.start($("procChk").checked); log("echo cancellation asked: " + ($("procChk").checked ? "on" : "off")); hello(); } catch (e) { log("could not reopen the microphone: " + (e && e.name)); } };
+$("copyBtn").onclick = async () => { const t = report(); try { await navigator.clipboard.writeText(t); $("copyBtn").textContent = "Copied"; } catch (e) { $("log").textContent = t; $("copyBtn").textContent = "Shown below. Select it and copy."; } setTimeout(() => { $("copyBtn").textContent = "Copy test report"; }, 2500); };
+window.soundTapeReport = report;
+if (role === "W" && room) begin();
+</script>
+</body>
+</html>
